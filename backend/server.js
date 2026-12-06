@@ -22,7 +22,9 @@ app.use(
 app.use(express.json({ limit: "100kb" }));
 
 app.use("/api/v1", require("./routes/auth"));
-// TODO: mount /users, /roles, /permissions routes
+app.use("/api/v1/users", require("./routes/users"));
+app.use("/api/v1/roles", require("./routes/roles"));
+app.use("/api/v1/permissions", require("./routes/permissions"));
 
 app.use((req, res) =>
   fail(res, 404, "ENDPOINT_NOT_FOUND", `Không có endpoint ${req.method} ${req.path}.`)
@@ -39,7 +41,13 @@ app.use((err, req, res, next) => {
     return fail(res, 400, "VALIDATION_ERROR", "Dữ liệu đầu vào không hợp lệ.", details);
   }
   if (err.code === 11000) {
-    // TODO: xác định trường bị trùng từ err.keyPattern -> EMAIL_ALREADY_EXISTS / ROLE_CODE_EXISTS
+    const dupField = Object.keys(err.keyPattern || {})[0];
+    if (dupField === "email") {
+      return fail(res, 409, "EMAIL_ALREADY_EXISTS", "Email đã được sử dụng.");
+    }
+    if (dupField === "code") {
+      return fail(res, 409, "ROLE_CODE_EXISTS", "Mã vai trò đã tồn tại.");
+    }
     return fail(res, 409, "CONFLICT", "Dữ liệu bị trùng.");
   }
   console.error(err);
@@ -53,13 +61,15 @@ app.use((err, req, res, next) => {
 
 const PORT = Number(process.env.PORT || 3001);
 
-mongoose
-  .connect(process.env.MONGODB_URI)
-  .then(() => {
+async function start() {
+  try {
+    await mongoose.connect(process.env.MONGODB_URI);
     console.log("Connected to MongoDB");
     app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
-  })
-  .catch((err) => {
+  } catch (err) {
     console.error("MongoDB Error:", err.message);
     process.exit(1);
-  });
+  }
+}
+
+start();
