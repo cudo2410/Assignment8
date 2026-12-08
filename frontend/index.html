@@ -177,13 +177,29 @@
     api.interceptors.response.use(
       (res) => res,
       (error) => {
-        const res = error.response;
-        return Promise.reject({
-          status: res ? res.status : 0,
-          code: res?.data?.error?.code || "HTTP_ERROR",
-          message: res?.data?.error?.message || "Không kết nối được máy chủ.",
-          details: res?.data?.error?.details || [],
-        });
+        if (!error.response) {
+          return Promise.reject({
+            status: 0,
+            code: "NETWORK_ERROR",
+            details: [],
+            message:
+              error.code === "ECONNABORTED"
+                ? "Máy chủ phản hồi quá lâu."
+                : "Không kết nối được máy chủ (kiểm tra server, mạng hoặc CORS).",
+          });
+        }
+        const { status, data } = error.response;
+        const err = {
+          status,
+          code: data?.error?.code || `HTTP_${status}`,
+          message: data?.error?.message || `Lỗi ${status}`,
+          details: data?.error?.details || [],
+        };
+        if (status === 401 && !error.config.url.endsWith("/auth/tokens")) {
+          setToken(null);
+          window.dispatchEvent(new Event("auth:expired"));
+        }
+        return Promise.reject(err);
       }
     );
 
@@ -250,23 +266,277 @@
       );
     }
 
-    function UsersPage({ me, notify }) {
-      const [previewCount, setPreviewCount] = useState(0);
+    function SearchBar({ onSearch }) {
+      const [input, setInput] = useState("");
       useEffect(() => {
-        const loadPreview = async () => {
+        const timer = setTimeout(() => onSearch(input), 400);
+        return () => clearTimeout(timer);
+      }, [input]);
+
+      return (
+        <input
+          type="text"
+          placeholder="Tìm theo họ tên, email (tối thiểu 2 ký tự)…"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
+      );
+    }
+
+    function Pagination({ meta, limit, onPageChange, onLimitChange }) {
+      return (
+        <div className="pagination">
+          <div>
+            Hiển thị:{" "}
+            <select
+              value={limit}
+              onChange={(e) => onLimitChange(Number(e.target.value))}
+            >
+              <option value={5}>5</option>
+              <option value={10}>10</option>
+              <option value={20}>20</option>
+            </select>{" "}
+            dòng/trang · Tổng {meta.totalItems}
+          </div>
+          <div>
+            <button
+              disabled={meta.page <= 1}
+              onClick={() => onPageChange(meta.page - 1)}
+            >
+              Prev
+            </button>
+            <span style={{ margin: "0 8px" }}>
+              Trang {meta.page}/{meta.totalPages}
+            </span>
+            <button
+              disabled={meta.page >= meta.totalPages}
+              onClick={() => onPageChange(meta.page + 1)}
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    function UserTable({ users, me, offset, onEdit, onAssign, onToggleLock, onDelete }) {
+      return (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>STT</th>
+                <th>Họ tên</th>
+                <th>Email</th>
+                <th>Vai trò</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.length === 0 ? (
+                <tr>
+                  <td colSpan="6" style={{ textAlign: "center" }}>
+                    Không có dữ liệu
+                  </td>
+                </tr>
+              ) : (
+                users.map((u, i) => {
+                  const isSelf = sameId(u.id, me.id);
+                  return (
+                    <tr key={u.id}>
+                      <td>{offset + i + 1}</td>
+                      <td>
+                        {u.fullName}
+                        {isSelf && <span className="muted"> (bạn)</span>}
+                      </td>
+                      <td>{u.email}</td>
+                      <td>
+                        {u.roles.map((r) => (
+                          <span key={r.id} className="badge">
+                            {r.name}
+                          </span>
+                        ))}
+                      </td>
+                      <td>
+                        <span className={`badge ${u.status}`}>
+                          {u.status === "locked" ? "Đã khóa" : "Hoạt động"}
+                        </span>
+                      </td>
+                      <td>
+                        {can(me, "users:update") && (
+                          <button onClick={() => onEdit(u)}>Sửa</button>
+                        )}
+                        {can(me, "roles:assign") && can(me, "roles:read") && (
+                          <button onClick={() => onAssign(u)}>Vai trò</button>
+                        )}
+                        {can(me, "users:update") && (
+                          <button
+                            disabled={isSelf}
+                            onClick={() => onToggleLock(u)}
+                          >
+                            {u.status === "locked" ? "Mở khóa" : "Khóa"}
+                          </button>
+                        )}
+                        {can(me, "users:delete") && (
+                          <button
+                            className="danger"
+                            disabled={isSelf}
+                            onClick={() => onDelete(u)}
+                          >
+                            Xóa
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+
+    function UsersPage({ me, notify, reloadMe }) {
+      const [users, setUsers] = useState([]);
+      const [meta, setMeta] = useState({
+        page: 1,
+        limit: 5,
+        totalItems: 0,
+        totalPages: 1,
+      });
+      const [page, setPage] = useState(1);
+      const [limit, setLimit] = useState(5);
+      const [search, setSearch] = useState("");
+      const [status, setStatus] = useState("");
+      const [roleId, setRoleId] = useState("");
+      const [roles, setRoles] = useState([]);
+      const [editing, setEditing] = useState(undefined);
+      const [assigning, setAssigning] = useState(null);
+
+      const handleError = useCallback(
+        (err) => {
+          notify("error", err.message);
+          if (err.status === 403) reloadMe();
+        },
+        [notify, reloadMe]
+      );
+
+      const fetchUsers = useCallback(async () => {
+        const params = { page, limit, sort: "-createdAt" };
+        if (search.trim().length >= 2) params.q = search.trim();
+        if (status) params.status = status;
+        if (roleId) params.roleId = roleId;
+        try {
+          const { data } = await api.get("/users", { params });
+          setUsers(data.data);
+          setMeta(data.meta);
+          if (page > data.meta.totalPages) setPage(data.meta.totalPages);
+        } catch (err) {
+          handleError(err);
+        }
+      }, [page, limit, search, status, roleId, handleError]);
+
+      useEffect(() => {
+        fetchUsers();
+      }, [fetchUsers]);
+
+      useEffect(() => {
+        if (!can(me, "roles:read")) return;
+        const loadRoles = async () => {
           try {
-            const { data } = await api.get("/users", { params: { limit: 1 } });
-            setPreviewCount(data.meta.totalItems);
+            const { data } = await api.get("/roles", { params: { limit: 100 } });
+            setRoles(data.data);
           } catch (err) {
-            notify("error", err.message);
+            handleError(err);
           }
         };
-        loadPreview();
-      }, [notify]);
+        loadRoles();
+      }, [me, handleError]);
+
+      const changeFilter = (setter) => (value) => {
+        setter(value);
+        setPage(1);
+      };
+
+      const toggleLock = async (user) => {
+        const nextStatus = user.status === "locked" ? "active" : "locked";
+        try {
+          await api.patch(`/users/${user.id}`, { status: nextStatus });
+          notify(
+            "success",
+            nextStatus === "locked"
+              ? `Đã khóa tài khoản ${user.fullName}.`
+              : `Đã mở khóa tài khoản ${user.fullName}.`
+          );
+          await fetchUsers();
+        } catch (err) {
+          handleError(err);
+          if (err.status === 404) await fetchUsers();
+        }
+      };
+
+      const deleteUser = async (user) => {
+        if (!window.confirm(`Bạn có chắc muốn xóa "${user.fullName}"?`)) return;
+        try {
+          await api.delete(`/users/${user.id}`);
+          notify("success", `Đã xóa người dùng ${user.fullName}.`);
+          await fetchUsers();
+        } catch (err) {
+          handleError(err);
+          if (err.status === 404) await fetchUsers();
+        }
+      };
+
       return (
-        <div className="profile-card">
-          <h3>Danh sách người dùng (đang tải khung bảng)</h3>
-          <p className="muted">Tổng số bản ghi hiện có từ API: {previewCount}. Đang hoàn thiện bộ lọc và phân trang.</p>
+        <div>
+          <div className="toolbar">
+            <SearchBar onSearch={changeFilter(setSearch)} />
+            <select
+              value={status}
+              onChange={(e) => changeFilter(setStatus)(e.target.value)}
+            >
+              <option value="">Tất cả trạng thái</option>
+              <option value="active">Hoạt động</option>
+              <option value="locked">Đã khóa</option>
+            </select>
+            {can(me, "roles:read") && (
+              <select
+                value={roleId}
+                onChange={(e) => changeFilter(setRoleId)(e.target.value)}
+              >
+                <option value="">Tất cả vai trò</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {can(me, "users:create") && (
+              <button className="primary" onClick={() => setEditing(null)}>
+                + Thêm người dùng
+              </button>
+            )}
+            {/* Modal thêm người dùng sẽ gắn vào bước kế tiếp */}
+          </div>
+          <UserTable
+            users={users}
+            me={me}
+            offset={(meta.page - 1) * meta.limit}
+            onEdit={(u) => notify("error", `Chức năng sửa  đang hoàn thiện.`)}
+            onAssign={(u) => notify("error", `Chức năng gán vai trò cho  đang hoàn thiện.`)}
+            onToggleLock={toggleLock}
+            onDelete={deleteUser}
+          />
+          <Pagination meta={meta} limit={limit} onPageChange={setPage} onLimitChange={changeFilter(setLimit)} />
+          {editing !== undefined && (
+            <div className="profile-card" style={{ marginTop: 12 }}>
+              <b>Đang chuẩn bị form người dùng…</b>
+              <button onClick={() => setEditing(undefined)}>Đóng</button>
+            </div>
+          )}
         </div>
       );
     }
@@ -351,7 +621,16 @@
 
       useEffect(() => {
         if (!getToken()) return;
-        loadMe().catch(() => {}).finally(() => setChecking(false));
+        const restoreSession = async () => {
+          try {
+            await loadMe();
+          } catch (err) {
+            // 401 handled by interceptor
+          } finally {
+            setChecking(false);
+          }
+        };
+        restoreSession();
       }, [loadMe]);
 
       useEffect(() => {
