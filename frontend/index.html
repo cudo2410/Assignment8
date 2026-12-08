@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quản lý Người dùng &amp; Phân quyền RBAC</title>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/axios/dist/axios.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      margin: 0;
+      padding: 20px;
+      background: #f5f7fa;
+      color: #222;
+      font-size: 14px;
+    }
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      background: #fff;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+    }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    h3 { margin: 0 0 12px; font-size: 18px; }
+    button {
+      padding: 6px 12px;
+      border: 1px solid #d0d7de;
+      border-radius: 4px;
+      background: #fff;
+      cursor: pointer;
+      font-size: 13px;
+      margin-right: 4px;
+      margin-bottom: 4px;
+    }
+    button:hover:not(:disabled) { background: #f3f4f6; }
+    button.primary { background: #4CAF50; color: #fff; border-color: #4CAF50; }
+    button.primary:hover:not(:disabled) { background: #43a047; }
+    button.danger { background: #e53935; color: #fff; border-color: #e53935; }
+    button.danger:hover:not(:disabled) { background: #d32f2f; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    input, select, textarea {
+      padding: 7px 10px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 14px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .muted { color: #666; font-size: 14px; }
+    .tabs {
+      display: flex;
+      gap: 4px;
+      border-bottom: 2px solid #eee;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .tabs button {
+      border-bottom-left-radius: 0;
+      border-bottom-right-radius: 0;
+      margin-bottom: 0;
+    }
+    .tabs button.active {
+      background: #4CAF50;
+      color: #fff;
+      border-color: #4CAF50;
+    }
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .toolbar input { min-width: 240px; flex: 1; }
+    .table-wrap { width: 100%; overflow-x: auto; }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin-top: 4px;
+      min-width: 640px;
+    }
+    th, td {
+      border: 1px solid #e0e0e0;
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: middle;
+    }
+    th { background: #f8f9fa; font-weight: 600; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      margin: 2px;
+      border-radius: 10px;
+      font-size: 12px;
+      background: #e3f2fd;
+      color: #1565c0;
+    }
+    .badge.locked { background: #ffebee; color: #c62828; }
+    .badge.active { background: #e8f5e9; color: #2e7d32; }
+    .badge.system { background: #fff3e0; color: #e65100; }
+    .pagination {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .login {
+      max-width: 380px;
+      margin: 40px auto;
+      padding: 20px;
+      border: 1px solid #e5e7eb;
+      border-radius: 8px;
+      background: #fff;
+    }
+    .login label { display: block; margin: 10px 0 4px; font-weight: 600; }
+    .login input { width: 100%; }
+    .error { color: #c62828; font-size: 13px; margin: 4px 0 0; }
+    .profile-card {
+      border: 1px solid #e0e0e0;
+      border-radius: 6px;
+      padding: 16px;
+      max-width: 640px;
+    }
+    .profile-row { margin-bottom: 10px; }
+    .profile-label { font-weight: 600; display: inline-block; min-width: 140px; }
+    .toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      padding: 12px 16px;
+      border-radius: 6px;
+      color: #fff;
+      max-width: 360px;
+      z-index: 1200;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.2);
+    }
+    .toast.success { background: #2e7d32; }
+    .toast.error { background: #c62828; }
+
+    /* TODO: modal and responsive CSS (< 768px) */
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback, useRef } = React;
+
+    const API_BASE = "http://localhost:3001/api/v1";
+    const TOKEN_KEY = "rbac_token";
+    const getToken = () => sessionStorage.getItem(TOKEN_KEY);
+    const setToken = (t) =>
+      t ? sessionStorage.setItem(TOKEN_KEY, t) : sessionStorage.removeItem(TOKEN_KEY);
+
+    const api = axios.create({ baseURL: API_BASE, timeout: 10000 });
+
+    api.interceptors.request.use((config) => {
+      const token = getToken();
+      if (token) config.headers.Authorization = `Bearer ${token}`;
+      return config;
+    });
+
+    api.interceptors.response.use(
+      (res) => res,
+      (error) => {
+        const res = error.response;
+        return Promise.reject({
+          status: res ? res.status : 0,
+          code: res?.data?.error?.code || "HTTP_ERROR",
+          message: res?.data?.error?.message || "Không kết nối được máy chủ.",
+          details: res?.data?.error?.details || [],
+        });
+      }
+    );
+
+    const can = (me, perm) => !!me && me.permissions.includes(perm);
+    const sameId = (a, b) => String(a) === String(b);
+
+    const PASSWORD_RE = /^(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
+    const PHONE_RE = /^\+[1-9]\d{7,14}$/;
+    const ROLE_CODE_RE = /^[a-z][a-z0-9-]{2,49}$/;
+
+    function LoginPage({ onLoggedIn }) {
+      const [form, setForm] = useState({ email: "", password: "" });
+      const [error, setError] = useState("");
+      const [loading, setLoading] = useState(false);
+
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        if (!form.email.trim() || !form.password) {
+          return setError("Vui lòng nhập email và mật khẩu.");
+        }
+        setLoading(true);
+        setError("");
+        try {
+          const { data } = await api.post("/auth/tokens", {
+            grantType: "password",
+            email: form.email.trim(),
+            password: form.password,
+          });
+          setToken(data.accessToken);
+          await onLoggedIn();
+        } catch (err) {
+          setError(err.message);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      return (
+        <form className="login" onSubmit={handleSubmit}>
+          <h1>Đăng nhập</h1>
+          <label htmlFor="login-email">Email</label>
+          <input
+            id="login-email"
+            name="email"
+            type="email"
+            value={form.email}
+            onChange={(e) => setForm({ ...form, email: e.target.value })}
+          />
+          <label htmlFor="login-password">Mật khẩu</label>
+          <input
+            id="login-password"
+            name="password"
+            type="password"
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+          />
+          {error && <p className="error">{error}</p>}
+          <div className="modal-actions">
+            <button className="primary" type="submit" disabled={loading}>
+              {loading ? "Đang đăng nhập…" : "Đăng nhập"}
+            </button>
+          </div>
+        </form>
+      );
+    }
+
+    function UsersPage({ me, notify }) {
+      const [previewCount, setPreviewCount] = useState(0);
+      useEffect(() => {
+        const loadPreview = async () => {
+          try {
+            const { data } = await api.get("/users", { params: { limit: 1 } });
+            setPreviewCount(data.meta.totalItems);
+          } catch (err) {
+            notify("error", err.message);
+          }
+        };
+        loadPreview();
+      }, [notify]);
+      return (
+        <div className="profile-card">
+          <h3>Danh sách người dùng (đang tải khung bảng)</h3>
+          <p className="muted">Tổng số bản ghi hiện có từ API: {previewCount}. Đang hoàn thiện bộ lọc và phân trang.</p>
+        </div>
+      );
+    }
+
+    function RolesPage() {
+      return (
+        <div className="profile-card">
+          <h3>Quản lý vai trò</h3>
+          <p className="muted">Đang hoàn thiện bảng vai trò và ma trận quyền…</p>
+        </div>
+      );
+    }
+
+    function MyProfile({ me }) {
+      return (
+        <div className="profile-card">
+          <h3>Hồ sơ của tôi</h3>
+          <div className="profile-row">
+            <span className="profile-label">Họ và tên:</span>
+            <span>{me.fullName}</span>
+          </div>
+          <div className="profile-row">
+            <span className="profile-label">Email:</span>
+            <span>{me.email}</span>
+          </div>
+          <div className="profile-row">
+            <span className="profile-label">Số điện thoại:</span>
+            <span>{me.phone || "Chưa cập nhật"}</span>
+          </div>
+          <div className="profile-row">
+            <span className="profile-label">Trạng thái:</span>
+            <span className={`badge ${me.status}`}>
+              {me.status === "locked" ? "Đã khóa" : "Hoạt động"}
+            </span>
+          </div>
+          <div className="profile-row">
+            <span className="profile-label">Vai trò:</span>
+            <span>
+              {me.roles.map((r) => (
+                <span key={r.id} className="badge">
+                  {r.name} ({r.code})
+                </span>
+              ))}
+            </span>
+          </div>
+          <div className="profile-row">
+            <span className="profile-label">Quyền hiệu lực:</span>
+            <div>
+              {me.permissions.length === 0 ? (
+                <span className="muted">Không có quyền quản trị (chỉ xem hồ sơ cá nhân)</span>
+              ) : (
+                me.permissions.map((p) => (
+                  <span key={p} className="badge">
+                    {p}
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function App() {
+      const [me, setMe] = useState(null);
+      const [checking, setChecking] = useState(!!getToken());
+      const [tab, setTab] = useState("users");
+      const [toast, setToast] = useState(null);
+      const toastTimer = useRef(null);
+
+      const notify = useCallback((type, text) => {
+        setToast({ type, text });
+        clearTimeout(toastTimer.current);
+        toastTimer.current = setTimeout(() => setToast(null), 4000);
+      }, []);
+
+      const loadMe = useCallback(async () => {
+        const { data } = await api.get("/me");
+        setMe(data);
+        return data;
+      }, []);
+
+      useEffect(() => {
+        if (!getToken()) return;
+        loadMe().catch(() => {}).finally(() => setChecking(false));
+      }, [loadMe]);
+
+      useEffect(() => {
+        const onExpired = () => {
+          setMe(null);
+          notify("error", "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+        };
+        window.addEventListener("auth:expired", onExpired);
+        return () => window.removeEventListener("auth:expired", onExpired);
+      }, [notify]);
+
+      const logout = () => {
+        setToken(null);
+        setMe(null);
+      };
+
+      if (checking) return <div className="container">Đang tải…</div>;
+
+      const tabs = [
+        can(me, "users:read") && { key: "users", label: "Người dùng" },
+        can(me, "roles:read") && { key: "roles", label: "Vai trò" },
+        me && { key: "me", label: "Hồ sơ của tôi" },
+      ].filter(Boolean);
+
+      const current = tabs.some((t) => t.key === tab) ? tab : tabs[0]?.key;
+
+      return (
+        <div className="container">
+          {!me ? (
+            <LoginPage onLoggedIn={loadMe} />
+          ) : (
+            <>
+              <div className="header">
+                <div>
+                  <h1>Quản lý Người dùng &amp; Phân quyền</h1>
+                  <div className="muted">
+                    {me.fullName} ({me.email}) ·{" "}
+                    {me.roles.map((r) => (
+                      <span key={r.id} className="badge">
+                        {r.name}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <button onClick={logout}>Đăng xuất</button>
+              </div>
+              <div className="tabs">
+                {tabs.map((t) => (
+                  <button
+                    key={t.key}
+                    className={current === t.key ? "active" : ""}
+                    onClick={() => setTab(t.key)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              {current === "users" && (
+                <UsersPage me={me} notify={notify} reloadMe={loadMe} />
+              )}
+              {current === "roles" && (
+                <RolesPage me={me} notify={notify} reloadMe={loadMe} />
+              )}
+              {current === "me" && <MyProfile me={me} />}
+            </>
+          )}
+          {toast && <div className={`toast ${toast.type}`}>{toast.text}</div>}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
